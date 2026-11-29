@@ -1,0 +1,3 @@
+-- Supabase Realtime setup notes
+-- This starter currently does not implement matchmaking tables or signaling.
+-- Do not expose service_role keys in frontend environment variables.
