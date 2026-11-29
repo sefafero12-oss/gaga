@@ -11,9 +11,9 @@ type Signal = {
   candidate?: RTCIceCandidateInit;
 };
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
-const supabase = supabaseUrl && supabaseAnonKey ? createClient(supabaseUrl, supabaseAnonKey) : null;
+const supabaseUrl = 'https://mrgmsrhthvjqsgbcqgzy.supabase.co';
+const supabaseAnonKey = 'sb_publishable_e4NwyUdQY8MEf_f8uFtxKQ_EYBPXnZX';
+const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export default function App() {
   const localVideo = useRef<HTMLVideoElement>(null);
