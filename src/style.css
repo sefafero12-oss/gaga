@@ -3,82 +3,91 @@
   font-family: Inter, system-ui, sans-serif;
   color: #222;
   background: #fff;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
 }
 
 * {
   box-sizing: border-box;
 }
 
-body {
+html, body, #root {
   margin: 0;
-  min-width: 320px;
-  min-height: 100vh;
+  width: 100%;
+  min-height: 100%;
   background: #fff;
 }
 
-.app {
-  max-width: 1200px;
-  margin: auto;
-  padding: 20px;
+body {
+  min-width: 320px;
   min-height: 100vh;
+}
+
+.app {
+  width: 100%;
+  min-height: 100vh;
+  height: 100dvh;
+  padding: 10px;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: #fff;
 }
 
 header {
-  height: 65px;
+  height: 48px;
+  min-height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 25px;
-  border-bottom: 1px solid #eee;
+  padding: 0 8px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-weight: 800;
-  font-size: 24px;
+  font-size: 21px;
   color: #171717;
 }
 
 .brandIcon {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: #222;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: linear-gradient(135deg,#8b5cf6,#22d3ee);
   color: white;
 }
 
 .tag {
-  font-size: 12px;
   color: #888;
+  font-size: 11px;
 }
 
 .stage {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 22px;
   flex: 1;
-  min-height: 500px;
-  padding: 10px;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 5px 0;
 }
 
 .videoCard {
   position: relative;
-  overflow: hidden;
-  width: min(38%, 320px);
+  width: 100%;
+  height: 50%;
+  min-height: 0;
+  flex: 1;
+  max-width: 430px;
   aspect-ratio: 9 / 16;
-  max-height: 650px;
-  border-radius: 22px;
-  background: #f3f3f3;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #f1f1f1;
   border: 1px solid #e8e8e8;
 }
 
@@ -88,33 +97,19 @@ header {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  background: #f3f3f3;
+  background: #f1f1f1;
 }
 
 .videoLabel {
   position: absolute;
-  z-index: 2;
-  top: 12px;
-  left: 12px;
-  padding: 8px 13px;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  padding: 7px 12px;
   border-radius: 20px;
-  background: #ffffffdd;
+  background: #ffffffdc;
   color: #222;
   font-size: 12px;
-}
-
-.placeholder {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-  background: #f5f5f5;
-}
-
-.avatar {
-  display: none;
 }
 
 .spinner-wrap {
@@ -123,16 +118,16 @@ header {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f5f5f5;
+  background: #f1f1f1;
 }
 
 .spinner {
   width: 42px;
   height: 42px;
-  border: 4px solid #e5e5e5;
+  border: 4px solid #ddd;
   border-top-color: #222;
   border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+  animation: spin .8s linear infinite;
 }
 
 @keyframes spin {
@@ -142,80 +137,64 @@ header {
 }
 
 .controls {
-  padding: 20px 0;
+  width: 100%;
+  min-height: 76px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 15px;
+  padding: 10px 0;
 }
 
 .actions {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
+  width: 100%;
 }
 
-.round,
-.start,
-.next,
-.stop {
+.round, .start, .next, .stop {
   border: 1px solid #ddd;
+  background: white;
   color: #222;
-  background: #fff;
   border-radius: 14px;
-  padding: 12px 17px;
+  padding: 12px 16px;
   cursor: pointer;
   font: inherit;
   font-size: 13px;
 }
 
 .round {
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   display: grid;
   place-items: center;
 }
 
-.start,
-.next {
+.start, .next {
   background: #222;
-  border-color: #222;
   color: white;
+  border-color: #222;
   font-weight: 700;
-  padding: 14px 25px;
 }
 
-.next,
-.stop {
+.next, .stop {
   display: flex;
   align-items: center;
   gap: 7px;
 }
 
 .stop {
-  background: #fff;
   color: #d22;
-  border-color: #eee;
+  background: white;
 }
 
 .round:disabled {
   opacity: .35;
-  cursor: not-allowed;
 }
 
-.error {
-  text-align: center;
-  color: #d22;
-  font-size: 13px;
-}
-
-.notice {
-  display: none;
-}
-
-.status {
+.status, .notice {
   display: none;
 }
 
@@ -223,35 +202,42 @@ header {
   display: none;
 }
 
+.error {
+  color: #d22;
+  font-size: 12px;
+  text-align: center;
+}
+
 footer {
-  border-top: 1px solid #eee;
-  margin-top: 15px;
-  padding-top: 15px;
-  display: flex;
-  justify-content: center;
-  gap: 26px;
-  color: #888;
-  font-size: 11px;
+  display: none;
 }
 
-footer span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+@media (min-width: 700px) {
+  .stage {
+    flex-direction: row;
+    gap: 14px;
+  }
+
+  .videoCard {
+    height: 100%;
+    width: auto;
+    max-width: none;
+    aspect-ratio: 9 / 16;
+  }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 480px) {
   .app {
-    padding: 12px;
-    min-height: 100dvh;
+    padding: 6px;
   }
 
   header {
-    margin-bottom: 12px;
+    height: 42px;
+    min-height: 42px;
   }
 
   .brand {
-    font-size: 20px;
+    font-size: 18px;
   }
 
   .tag {
@@ -259,33 +245,14 @@ footer span {
   }
 
   .stage {
-    gap: 10px;
-    min-height: 0;
-    flex: 1;
-    align-items: center;
+    gap: 7px;
   }
 
   .videoCard {
-    width: 50%;
-    max-height: 65vh;
-    border-radius: 15px;
+    border-radius: 13px;
   }
 
   .controls {
-    padding: 16px 0;
-  }
-
-  .actions {
-    flex-wrap: wrap;
-  }
-
-  .start,
-  .next {
-    padding: 13px 17px;
-  }
-
-  footer {
-    gap: 12px;
-    flex-wrap: wrap;
+    min-height: 68px;
   }
 }
