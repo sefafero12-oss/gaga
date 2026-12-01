@@ -29,7 +29,13 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 const supabase =
   supabaseUrl && supabaseAnonKey
-    ? createClient(supabaseUrl, supabaseAnonKey)
+    ? createClient(supabaseUrl, supabaseAnonKey, {
+        realtime: {
+          params: {
+            eventsPerSecond: 10,
+          },
+        },
+      })
     : null;
 
 export default function App() {
@@ -74,24 +80,26 @@ export default function App() {
     });
 
     if (result !== 'ok') {
-      throw new Error('Sinyal gönderilemedi.');
+      throw new Error(`Sinyal gönderilemedi: ${result}`);
     }
   }
 
-  // Turnix üzerinden yeni TURN bilgileri al
+  // Turnix üzerinden TURN bilgilerini al
   async function getTurnCredentials(): Promise<RTCIceServer[]> {
     const response = await fetch('/api/turn-credentials', {
       method: 'POST',
     });
 
     if (!response.ok) {
-      throw new Error('TURN sunucusundan bağlantı bilgileri alınamadı.');
+      throw new Error(
+        `TURN sunucusu hata verdi: HTTP ${response.status}`
+      );
     }
 
     const data = (await response.json()) as TurnResponse;
 
     if (!Array.isArray(data.iceServers) || data.iceServers.length === 0) {
-      throw new Error('TURN sunucusu geçersiz bilgi döndürdü.');
+      throw new Error('TURN sunucusu geçersiz bağlantı bilgisi döndürdü.');
     }
 
     return data.iceServers;
@@ -121,7 +129,9 @@ export default function App() {
       otherId.current = remoteId;
 
       stream.current?.getTracks().forEach(track => {
-        pc.addTrack(track, stream.current!);
+        if (stream.current) {
+          pc.addTrack(track, stream.current);
+        }
       });
 
       pc.ontrack = event => {
@@ -140,6 +150,7 @@ export default function App() {
             to: remoteId,
             candidate: event.candidate.toJSON(),
           }).catch(err => {
+            console.error('ICE adayı gönderilemedi:', err);
             setError(
               err instanceof Error ? err.message : 'ICE bağlantı hatası.'
             );
@@ -148,6 +159,8 @@ export default function App() {
       };
 
       pc.onconnectionstatechange = () => {
+        console.log('WebRTC bağlantı durumu:', pc.connectionState);
+
         if (
           pc.connectionState === 'failed' ||
           pc.connectionState === 'disconnected' ||
@@ -159,6 +172,10 @@ export default function App() {
         if (pc.connectionState === 'connected') {
           setConnected(true);
         }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        console.log('ICE bağlantı durumu:', pc.iceConnectionState);
       };
 
       return pc;
@@ -185,6 +202,8 @@ export default function App() {
     ) {
       return;
     }
+
+    console.log('Gelen sinyal:', message.type);
 
     if (message.type === 'ready') {
       peerReady.current = true;
@@ -270,24 +289,54 @@ export default function App() {
     }
   }
 
-  // Supabase kanalına bağlan
+  // Supabase Realtime bağlantısını kontrol et
   async function waitForSubscription(ch: RealtimeChannel) {
     await new Promise<void>((resolve, reject) => {
+      let completed = false;
+
+      const finish = (err?: Error) => {
+        if (completed) return;
+
+        completed = true;
+        window.clearTimeout(timer);
+
+        if (err) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      };
+
       const timer = window.setTimeout(() => {
-        reject(new Error('Supabase bağlantısı zaman aşımına uğradı.'));
+        console.error(
+          'Supabase Realtime zaman aşımı. Kanal durumu:',
+          ch.state
+        );
+
+        finish(
+          new Error(
+            `Supabase Realtime zaman aşımı. Kanal durumu: ${ch.state}.`
+          )
+        );
       }, 20000);
 
-      ch.subscribe(state => {
-        if (state === 'SUBSCRIBED') {
-          window.clearTimeout(timer);
-          resolve();
+      ch.subscribe((status, err) => {
+        console.log('Supabase Realtime durumu:', status, err);
+
+        if (status === 'SUBSCRIBED') {
+          finish();
         } else if (
-          state === 'CHANNEL_ERROR' ||
-          state === 'TIMED_OUT' ||
-          state === 'CLOSED'
+          status === 'CHANNEL_ERROR' ||
+          status === 'TIMED_OUT' ||
+          status === 'CLOSED'
         ) {
-          window.clearTimeout(timer);
-          reject(new Error(`Supabase bağlantı hatası: ${state}`));
+          finish(
+            new Error(
+              `Supabase bağlantı hatası: ${status}. ${
+                err?.message || 'Ayrıntılı hata bulunamadı.'
+              }`
+            )
+          );
         }
       });
     });
@@ -310,30 +359,38 @@ export default function App() {
     });
   }
 
+  // Supabase sinyal kanalına bağlan
   async function joinSignalRoom(matchId: string, peerId: string) {
     if (!supabase) {
       throw new Error('Supabase ayarları eksik.');
     }
 
     otherId.current = peerId;
+    peerReady.current = false;
 
     const ch = supabase.channel(`match:${matchId}`, {
       config: {
-        broadcast: { self: false },
+        broadcast: {
+          self: false,
+        },
       },
     });
 
     channel.current = ch;
 
     ch.on('broadcast', { event: 'signal' }, ({ payload }) => {
+      console.log('Supabase sinyal mesajı alındı:', payload);
+
       void handleSignal(payload as Signal).catch(err => {
-        setError(err instanceof Error ? err.message : 'Sinyal hatası.');
+        console.error('Sinyal işleme hatası:', err);
+
+        setError(
+          err instanceof Error ? err.message : 'Sinyal hatası.'
+        );
       });
     });
 
     await waitForSubscription(ch);
-
-    peerReady.current = false;
 
     for (
       let i = 0;
@@ -377,9 +434,16 @@ export default function App() {
     setConnected(false);
 
     if (supabase && myId.current) {
-      await supabase.rpc('leave_match_queue', {
-        p_user_id: myId.current,
-      });
+      const { error: leaveError } = await supabase.rpc(
+        'leave_match_queue',
+        {
+          p_user_id: myId.current,
+        }
+      );
+
+      if (leaveError) {
+        console.error('Eşleşme kuyruğundan çıkış hatası:', leaveError);
+      }
     }
   }
 
@@ -390,6 +454,8 @@ export default function App() {
     }
 
     while (activeRef.current) {
+      console.log('Supabase eşleşme aranıyor...');
+
       const { data, error: matchError } = await supabase.rpc(
         'find_or_create_match',
         {
@@ -398,8 +464,14 @@ export default function App() {
       );
 
       if (matchError) {
-        throw new Error(`Eşleştirme hatası: ${matchError.message}`);
+        console.error('Eşleştirme RPC hatası:', matchError);
+
+        throw new Error(
+          `Eşleştirme hatası: ${matchError.message}`
+        );
       }
+
+      console.log('Eşleştirme sonucu:', data);
 
       const match = Array.isArray(data) ? data[0] : data;
 
@@ -412,7 +484,7 @@ export default function App() {
 
           const message = err instanceof Error ? err.message : '';
 
-          if (!message.includes('yanıt vermedi')) {
+          if (!message.includes('Karşı taraf yanıt vermedi')) {
             throw err;
           }
 
@@ -478,8 +550,9 @@ export default function App() {
       setActive(true);
 
       await findMatch();
-
     } catch (err) {
+      console.error('Başlatma hatası:', err);
+
       setError(
         err instanceof Error ? err.message : 'Kamera veya bağlantı hatası.'
       );
@@ -577,7 +650,6 @@ export default function App() {
 
   return (
     <main className="app">
-
       <header>
         <div className="brand">
           <span className="brandIcon">K</span>
@@ -590,7 +662,6 @@ export default function App() {
       </header>
 
       <section className="stage">
-
         <div className="videoCard">
           <video
             ref={remoteVideo}
@@ -621,13 +692,10 @@ export default function App() {
             Sen
           </div>
         </div>
-
       </section>
 
       <section className="controls">
-
         <div className="actions">
-
           <button
             className="round"
             onClick={toggleMic}
@@ -672,7 +740,6 @@ export default function App() {
               </button>
             </>
           )}
-
         </div>
 
         {error && (
@@ -680,7 +747,6 @@ export default function App() {
             {error}
           </p>
         )}
-
       </section>
 
       <footer>
@@ -693,7 +759,6 @@ export default function App() {
           Saygılı sohbet et.
         </span>
       </footer>
-
     </main>
   );
 }
