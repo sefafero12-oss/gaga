@@ -31,6 +31,9 @@ const supabase =
           params: {
             eventsPerSecond: 10,
           },
+          timeout: 30000,
+          reconnectAfterMs: (tries: number) =>
+            Math.min(tries * 1000, 10000),
         },
       })
     : null;
@@ -47,6 +50,7 @@ export default function App() {
   const myId = useRef('');
   const otherId = useRef('');
   const activeRef = useRef(false);
+  const startingRef = useRef(false);
 
   const pendingCandidates = useRef<RTCIceCandidateInit[]>([]);
   const readyResolver = useRef<(() => void) | null>(null);
@@ -55,6 +59,7 @@ export default function App() {
 
   const [preference, setPreference] = useState<Preference>('everyone');
   const [active, setActive] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [connected, setConnected] = useState(false);
   const [cameraOn, setCameraOn] = useState(true);
   const [micOn, setMicOn] = useState(true);
@@ -85,7 +90,7 @@ export default function App() {
     try {
       await video.play();
     } catch (err) {
-      console.warn('Video otomatik oynatılamadı:', err);
+      console.warn('Video oynatılamadı:', err);
     }
   }
 
@@ -100,11 +105,17 @@ export default function App() {
   }
 
   async function send(message: Omit<Signal, 'from'>) {
-    if (!channel.current) {
-      throw new Error('Sinyal kanalı henüz hazır değil.');
+    const currentChannel = channel.current;
+
+    if (!currentChannel || currentChannel.state !== 'joined') {
+      throw new Error(
+        `Sinyal kanalı hazır değil. Kanal durumu: ${
+          currentChannel?.state || 'yok'
+        }`
+      );
     }
 
-    const result = await channel.current.send({
+    const result = await currentChannel.send({
       type: 'broadcast',
       event: 'signal',
       payload: {
@@ -127,12 +138,8 @@ export default function App() {
 
     const pc = new RTCPeerConnection({
       iceServers: [
-        {
-          urls: 'stun:stun.l.google.com:19302',
-        },
-        {
-          urls: 'stun:stun1.l.google.com:19302',
-        },
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
       ],
     });
 
@@ -146,19 +153,17 @@ export default function App() {
     });
 
     pc.ontrack = event => {
-      console.log('Karşı taraftan görüntü/ses geldi:', event.track.kind);
-
       const incomingStream =
         event.streams?.[0] || remoteStream.current;
 
       if (!incomingStream) return;
 
       if (!event.streams?.[0]) {
-        const alreadyAdded = incomingStream
+        const exists = incomingStream
           .getTracks()
           .some(track => track.id === event.track.id);
 
-        if (!alreadyAdded) {
+        if (!exists) {
           incomingStream.addTrack(event.track);
         }
       }
@@ -166,10 +171,7 @@ export default function App() {
       remoteStream.current = incomingStream;
 
       if (remoteVideo.current) {
-        if (remoteVideo.current.srcObject !== incomingStream) {
-          remoteVideo.current.srcObject = incomingStream;
-        }
-
+        remoteVideo.current.srcObject = incomingStream;
         void playVideo(remoteVideo.current);
       }
     };
@@ -181,13 +183,13 @@ export default function App() {
           to: remoteId,
           candidate: event.candidate.toJSON(),
         }).catch(err => {
-          console.error('ICE adayı gönderilemedi:', err);
+          console.error('ICE gönderme hatası:', err);
         });
       }
     };
 
     pc.onconnectionstatechange = () => {
-      console.log('WebRTC bağlantı durumu:', pc.connectionState);
+      console.log('WebRTC:', pc.connectionState);
 
       if (pc.connectionState === 'connected') {
         if (disconnectTimer.current) {
@@ -206,9 +208,8 @@ export default function App() {
 
         disconnectTimer.current = setTimeout(() => {
           if (pc.connectionState === 'disconnected') {
-            setConnected(false);
-            setStatus('Görüntü bağlantısı kesildi. Sonraki düğmesine basabilirsin.');
             clearRemoteVideo();
+            setStatus('Görüntü bağlantısı kesildi. Sonraki düğmesine basabilirsin.');
           }
         }, 5000);
       }
@@ -222,18 +223,18 @@ export default function App() {
           disconnectTimer.current = null;
         }
 
-        setConnected(false);
+        clearRemoteVideo();
+
         setStatus(
           pc.connectionState === 'failed'
             ? 'Görüntü bağlantısı kurulamadı. Sonraki düğmesine basabilirsin.'
             : 'Bağlantı kapatıldı.'
         );
-        clearRemoteVideo();
       }
     };
 
     pc.oniceconnectionstatechange = () => {
-      console.log('ICE durumu:', pc.iceConnectionState);
+      console.log('ICE:', pc.iceConnectionState);
     };
 
     return pc;
@@ -351,6 +352,14 @@ export default function App() {
     await new Promise<void>((resolve, reject) => {
       let completed = false;
 
+      const timer = window.setTimeout(() => {
+        finish(
+          new Error(
+            `Supabase bağlantısı 30 saniyede hazır olmadı. Kanal: ${ch.state}`
+          )
+        );
+      }, 30000);
+
       const finish = (err?: Error) => {
         if (completed) return;
 
@@ -364,18 +373,8 @@ export default function App() {
         }
       };
 
-      const timer = window.setTimeout(() => {
-        console.error('Supabase Realtime zaman aşımı:', ch.state);
-
-        finish(
-          new Error(
-            `Supabase Realtime zaman aşımı. Kanal durumu: ${ch.state}.`
-          )
-        );
-      }, 20000);
-
       ch.subscribe((state, err) => {
-        console.log('Supabase Realtime durumu:', state, err);
+        console.log('Supabase Realtime:', state, err);
 
         if (state === 'SUBSCRIBED') {
           finish();
@@ -387,7 +386,7 @@ export default function App() {
           finish(
             new Error(
               `Supabase Realtime bağlantı hatası: ${state}. ${
-                err?.message || 'Ayrıntılı hata bulunamadı.'
+                err?.message || 'Sunucudan ayrıntı gelmedi.'
               }`
             )
           );
@@ -404,11 +403,9 @@ export default function App() {
         readyResolver.current = null;
 
         reject(
-          new Error(
-            'Eşleşme kaydı bulundu ancak karşı taraf yanıt vermedi. Yeniden aranıyor.'
-          )
+          new Error('Karşı taraf yanıt vermedi. Yeniden aranıyor.')
         );
-      }, 10000);
+      }, 12000);
 
       readyResolver.current = () => {
         window.clearTimeout(timer);
@@ -426,48 +423,85 @@ export default function App() {
     otherId.current = peerId;
     peerReady.current = false;
 
-    const ch = supabase.channel(`match:${matchId}`, {
-      config: {
-        broadcast: {
-          self: false,
+    let lastError: Error | null = null;
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (!activeRef.current) return;
+
+      const ch = supabase.channel(`match:${matchId}`, {
+        config: {
+          broadcast: {
+            self: false,
+          },
         },
-      },
-    });
+      });
 
-    channel.current = ch;
+      channel.current = ch;
 
-    ch.on('broadcast', { event: 'signal' }, ({ payload }) => {
-      void handleSignal(payload as Signal).catch(err => {
-        console.error('Sinyal işleme hatası:', err);
+      ch.on('broadcast', { event: 'signal' }, ({ payload }) => {
+        void handleSignal(payload as Signal).catch(err => {
+          console.error('Sinyal işleme hatası:', err);
 
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Görüntü sinyali alınamadı.'
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Görüntü sinyali alınamadı.'
+          );
+        });
+      });
+
+      try {
+        setStatus(
+          attempt === 1
+            ? 'Sinyal kanalı açılıyor…'
+            : `Bağlantı yeniden deneniyor (${attempt}/3)…`
         );
-      });
-    });
 
-    await waitForSubscription(ch);
+        await waitForSubscription(ch);
 
-    setStatus('Eşleşme adayı bulundu, karşı taraf doğrulanıyor…');
+        if (!activeRef.current) return;
 
-    for (
-      let i = 0;
-      i < 8 && activeRef.current && !peerReady.current;
-      i++
-    ) {
-      await send({
-        type: 'ready',
-        to: peerId,
-      });
+        setStatus('Eşleşme adayı bulundu, karşı taraf doğrulanıyor…');
 
-      await new Promise(resolve => window.setTimeout(resolve, 500));
+        for (
+          let i = 0;
+          i < 8 && activeRef.current && !peerReady.current;
+          i++
+        ) {
+          await send({
+            type: 'ready',
+            to: peerId,
+          });
+
+          await new Promise(resolve => window.setTimeout(resolve, 500));
+        }
+
+        if (activeRef.current && !peerReady.current) {
+          await waitForOtherUser();
+        }
+
+        return;
+      } catch (err) {
+        lastError =
+          err instanceof Error ? err : new Error('Bağlantı kurulamadı.');
+
+        console.error(`Realtime deneme ${attempt}:`, lastError);
+
+        if (channel.current === ch) {
+          channel.current = null;
+        }
+
+        await supabase.removeChannel(ch);
+
+        if (attempt < 3 && activeRef.current) {
+          await new Promise(resolve =>
+            window.setTimeout(resolve, attempt * 1500)
+          );
+        }
+      }
     }
 
-    if (activeRef.current && !peerReady.current) {
-      await waitForOtherUser();
-    }
+    throw lastError || new Error('Supabase bağlantısı kurulamadı.');
   }
 
   async function discardCurrentMatch() {
@@ -502,10 +536,10 @@ export default function App() {
 
   async function findMatch() {
     if (!supabase) {
-      throw new Error(
-        'Vercel ortam değişkenleri eksik: VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY.'
-      );
+      throw new Error('Supabase ayarları eksik.');
     }
+
+    let failedAttempts = 0;
 
     setStatus('Sana uygun biri aranıyor…');
 
@@ -530,17 +564,26 @@ export default function App() {
         } catch (err) {
           if (!activeRef.current) return;
 
-          const message = err instanceof Error ? err.message : '';
+          failedAttempts++;
 
-          if (!message.includes('karşı taraf yanıt vermedi')) {
-            throw err;
-          }
+          const message =
+            err instanceof Error ? err.message : 'Bağlantı hatası';
 
-          setStatus('Yanıt vermeyen eski eşleşme temizleniyor, yeniden aranıyor…');
+          setError(message);
 
           await discardCurrentMatch();
 
-          await new Promise(resolve => window.setTimeout(resolve, 1000));
+          if (failedAttempts >= 3) {
+            throw new Error(
+              `Üç bağlantı denemesi başarısız oldu. Son hata: ${message}`
+            );
+          }
+
+          setStatus('Bağlantı kurulamadı. Yeniden deneniyor…');
+
+          await new Promise(resolve =>
+            window.setTimeout(resolve, 2000)
+          );
         }
       } else {
         await new Promise(resolve => window.setTimeout(resolve, 2000));
@@ -549,21 +592,23 @@ export default function App() {
   }
 
   async function start() {
+    if (startingRef.current || activeRef.current) return;
+
+    startingRef.current = true;
+    setStarting(true);
     setError('');
 
-    if (!supabase) {
-      setError(
-        'Supabase ayarları eksik. Vercel’de VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY tanımlanmalı.'
-      );
-      return;
-    }
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError('Kamera için HTTPS ve güncel bir tarayıcı gerekli.');
-      return;
-    }
-
     try {
+      if (!supabase) {
+        throw new Error(
+          'Supabase ayarları eksik. Vercel ortam değişkenlerini kontrol et.'
+        );
+      }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Kamera için HTTPS ve güncel bir tarayıcı gerekli.');
+      }
+
       setStatus('Kamera açılıyor…');
 
       const media = await navigator.mediaDevices.getUserMedia({
@@ -613,6 +658,9 @@ export default function App() {
       }
 
       setActive(false);
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
     }
   }
 
@@ -624,7 +672,7 @@ export default function App() {
       disconnectTimer.current = null;
     }
 
-    if (otherId.current && channel.current) {
+    if (otherId.current && channel.current?.state === 'joined') {
       void send({
         type: 'bye',
         to: otherId.current,
@@ -669,7 +717,7 @@ export default function App() {
   async function next() {
     stop();
 
-    await new Promise(resolve => window.setTimeout(resolve, 300));
+    await new Promise(resolve => window.setTimeout(resolve, 500));
 
     await start();
   }
@@ -785,8 +833,12 @@ export default function App() {
           </button>
 
           {!active ? (
-            <button className="start" onClick={start}>
-              Sohbete başla
+            <button
+              className="start"
+              onClick={start}
+              disabled={starting}
+            >
+              {starting ? 'Bağlanıyor…' : 'Sohbete başla'}
             </button>
           ) : (
             <>
