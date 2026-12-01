@@ -11,17 +11,14 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 
+type Preference = 'everyone' | 'female' | 'male';
+
 type Signal = {
   type: 'ready' | 'offer' | 'answer' | 'candidate' | 'bye';
   from: string;
   to?: string;
   description?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
-};
-
-type TurnResponse = {
-  iceServers?: RTCIceServer[];
-  expiresAt?: string;
 };
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
@@ -45,7 +42,6 @@ export default function App() {
   const stream = useRef<MediaStream | null>(null);
   const channel = useRef<RealtimeChannel | null>(null);
   const peer = useRef<RTCPeerConnection | null>(null);
-  const peerPromise = useRef<Promise<RTCPeerConnection> | null>(null);
 
   const myId = useRef('');
   const otherId = useRef('');
@@ -55,19 +51,19 @@ export default function App() {
   const readyResolver = useRef<(() => void) | null>(null);
   const peerReady = useRef(false);
 
+  const [preference, setPreference] = useState<Preference>('everyone');
   const [active, setActive] = useState(false);
   const [connected, setConnected] = useState(false);
   const [cameraOn, setCameraOn] = useState(true);
   const [micOn, setMicOn] = useState(true);
+  const [status, setStatus] = useState('Sohbete başlamak için düğmeye bas');
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    return () => stop();
-  }, []);
+  useEffect(() => () => stop(), []);
 
   async function send(message: Omit<Signal, 'from'>) {
     if (!channel.current) {
-      throw new Error('Sinyal bağlantısı hazır değil.');
+      throw new Error('Sinyal kanalı henüz hazır değil.');
     }
 
     const result = await channel.current.send({
@@ -84,151 +80,111 @@ export default function App() {
     }
   }
 
-  // Turnix üzerinden TURN bilgilerini al
-  async function getTurnCredentials(): Promise<RTCIceServer[]> {
-    const response = await fetch('/api/turn-credentials', {
-      method: 'POST',
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `TURN sunucusu hata verdi: HTTP ${response.status}`
-      );
-    }
-
-    const data = (await response.json()) as TurnResponse;
-
-    if (!Array.isArray(data.iceServers) || data.iceServers.length === 0) {
-      throw new Error('TURN sunucusu geçersiz bağlantı bilgisi döndürdü.');
-    }
-
-    return data.iceServers;
-  }
-
-  // WebRTC bağlantısını oluştur
-  async function makePeer(remoteId: string): Promise<RTCPeerConnection> {
+  function makePeer(remoteId: string) {
     if (peer.current) return peer.current;
 
-    if (peerPromise.current) {
-      return peerPromise.current;
-    }
+    otherId.current = remoteId;
 
-    const creation = (async () => {
-      const iceServers = await getTurnCredentials();
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        {
+          urls: 'stun:stun.l.google.com:19302',
+        },
+      ],
+    });
 
-      if (!activeRef.current) {
-        throw new Error('Bağlantı iptal edildi.');
+    peer.current = pc;
+
+    stream.current?.getTracks().forEach(track => {
+      if (stream.current) {
+        pc.addTrack(track, stream.current);
+      }
+    });
+
+    pc.ontrack = event => {
+      if (remoteVideo.current) {
+        remoteVideo.current.srcObject = event.streams[0];
       }
 
-      const pc = new RTCPeerConnection({
-        iceServers,
-        iceCandidatePoolSize: 10,
-      });
+      setConnected(true);
+      setStatus('Bağlantı kuruldu. İyi sohbetler!');
+    };
 
-      peer.current = pc;
-      otherId.current = remoteId;
-
-      stream.current?.getTracks().forEach(track => {
-        if (stream.current) {
-          pc.addTrack(track, stream.current);
-        }
-      });
-
-      pc.ontrack = event => {
-        if (remoteVideo.current && event.streams[0]) {
-          remoteVideo.current.srcObject = event.streams[0];
-          void remoteVideo.current.play().catch(() => undefined);
-        }
-
-        setConnected(true);
-      };
-
-      pc.onicecandidate = event => {
-        if (event.candidate) {
-          void send({
-            type: 'candidate',
-            to: remoteId,
-            candidate: event.candidate.toJSON(),
-          }).catch(err => {
-            console.error('ICE adayı gönderilemedi:', err);
-            setError(
-              err instanceof Error ? err.message : 'ICE bağlantı hatası.'
-            );
-          });
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        console.log('WebRTC bağlantı durumu:', pc.connectionState);
-
-        if (
-          pc.connectionState === 'failed' ||
-          pc.connectionState === 'disconnected' ||
-          pc.connectionState === 'closed'
-        ) {
-          setConnected(false);
-        }
-
-        if (pc.connectionState === 'connected') {
-          setConnected(true);
-        }
-      };
-
-      pc.oniceconnectionstatechange = () => {
-        console.log('ICE bağlantı durumu:', pc.iceConnectionState);
-      };
-
-      return pc;
-    })();
-
-    peerPromise.current = creation;
-
-    try {
-      return await creation;
-    } finally {
-      if (peerPromise.current === creation) {
-        peerPromise.current = null;
+    pc.onicecandidate = event => {
+      if (event.candidate) {
+        void send({
+          type: 'candidate',
+          to: remoteId,
+          candidate: event.candidate.toJSON(),
+        }).catch(err => {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'ICE sinyali gönderilemedi.'
+          );
+        });
       }
-    }
+    };
+
+    pc.onconnectionstatechange = () => {
+      console.log('WebRTC bağlantı durumu:', pc.connectionState);
+
+      if (
+        pc.connectionState === 'failed' ||
+        pc.connectionState === 'disconnected'
+      ) {
+        setConnected(false);
+        setStatus(
+          'Görüntü bağlantısı kesildi. Sonraki düğmesine basabilirsin.'
+        );
+      }
+    };
+
+    return pc;
   }
 
-  // Karşı taraftan gelen WebRTC sinyalleri
   async function handleSignal(message: Signal) {
     if (
       !message ||
       message.from === myId.current ||
-      (message.to && message.to !== myId.current) ||
-      !activeRef.current
+      (message.to && message.to !== myId.current)
     ) {
       return;
     }
-
-    console.log('Gelen sinyal:', message.type);
 
     if (message.type === 'ready') {
       peerReady.current = true;
       readyResolver.current?.();
 
+      if (!otherId.current) {
+        otherId.current = message.from;
+      }
+
       if (myId.current < message.from && !peer.current) {
-        const pc = await makePeer(message.from);
+        const pc = makePeer(message.from);
 
-        if (!pc.localDescription && activeRef.current) {
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
 
-          await send({
-            type: 'offer',
-            to: message.from,
-            description: pc.localDescription?.toJSON(),
-          });
-        }
+        await send({
+          type: 'offer',
+          to: message.from,
+          description: {
+            type: offer.type,
+            sdp: offer.sdp,
+          },
+        });
+
+        setStatus(
+          'Karşı taraf bulundu, görüntü bağlantısı kuruluyor…'
+        );
       }
 
       return;
     }
 
     if (message.type === 'offer' && message.description) {
-      const pc = await makePeer(message.from);
+      const pc = makePeer(message.from);
 
       await pc.setRemoteDescription(message.description);
 
@@ -244,13 +200,15 @@ export default function App() {
       await send({
         type: 'answer',
         to: message.from,
-        description: pc.localDescription?.toJSON(),
+        description: {
+          type: answer.type,
+          sdp: answer.sdp,
+        },
       });
 
-      return;
-    }
+      setStatus('Görüntü bağlantısı kuruluyor…');
 
-    if (
+    } else if (
       message.type === 'answer' &&
       message.description &&
       peer.current
@@ -262,23 +220,17 @@ export default function App() {
       }
 
       pendingCandidates.current = [];
-      return;
-    }
 
-    if (message.type === 'candidate' && message.candidate) {
+    } else if (message.type === 'candidate' && message.candidate) {
       if (peer.current?.remoteDescription) {
         await peer.current.addIceCandidate(message.candidate);
       } else {
         pendingCandidates.current.push(message.candidate);
       }
 
-      return;
-    }
-
-    if (message.type === 'bye') {
+    } else if (message.type === 'bye') {
       peer.current?.close();
       peer.current = null;
-      peerPromise.current = null;
       otherId.current = '';
 
       setConnected(false);
@@ -286,10 +238,11 @@ export default function App() {
       if (remoteVideo.current) {
         remoteVideo.current.srcObject = null;
       }
+
+      setStatus('Karşı taraf sohbeti bitirdi');
     }
   }
 
-  // Supabase Realtime bağlantısını kontrol et
   async function waitForSubscription(ch: RealtimeChannel) {
     await new Promise<void>((resolve, reject) => {
       let completed = false;
@@ -309,7 +262,7 @@ export default function App() {
 
       const timer = window.setTimeout(() => {
         console.error(
-          'Supabase Realtime zaman aşımı. Kanal durumu:',
+          'Supabase Realtime zaman aşımı:',
           ch.state
         );
 
@@ -320,19 +273,19 @@ export default function App() {
         );
       }, 20000);
 
-      ch.subscribe((status, err) => {
-        console.log('Supabase Realtime durumu:', status, err);
+      ch.subscribe((state, err) => {
+        console.log('Supabase Realtime durumu:', state, err);
 
-        if (status === 'SUBSCRIBED') {
+        if (state === 'SUBSCRIBED') {
           finish();
         } else if (
-          status === 'CHANNEL_ERROR' ||
-          status === 'TIMED_OUT' ||
-          status === 'CLOSED'
+          state === 'CHANNEL_ERROR' ||
+          state === 'TIMED_OUT' ||
+          state === 'CLOSED'
         ) {
           finish(
             new Error(
-              `Supabase bağlantı hatası: ${status}. ${
+              `Supabase Realtime bağlantı hatası: ${state}. ${
                 err?.message || 'Ayrıntılı hata bulunamadı.'
               }`
             )
@@ -348,7 +301,12 @@ export default function App() {
     await new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         readyResolver.current = null;
-        reject(new Error('Karşı taraf yanıt vermedi.'));
+
+        reject(
+          new Error(
+            'Eşleşme kaydı bulundu ancak karşı taraf yanıt vermedi. Yeniden aranıyor.'
+          )
+        );
       }, 10000);
 
       readyResolver.current = () => {
@@ -359,7 +317,6 @@ export default function App() {
     });
   }
 
-  // Supabase sinyal kanalına bağlan
   async function joinSignalRoom(matchId: string, peerId: string) {
     if (!supabase) {
       throw new Error('Supabase ayarları eksik.');
@@ -379,18 +336,20 @@ export default function App() {
     channel.current = ch;
 
     ch.on('broadcast', { event: 'signal' }, ({ payload }) => {
-      console.log('Supabase sinyal mesajı alındı:', payload);
-
       void handleSignal(payload as Signal).catch(err => {
         console.error('Sinyal işleme hatası:', err);
 
         setError(
-          err instanceof Error ? err.message : 'Sinyal hatası.'
+          err instanceof Error
+            ? err.message
+            : 'Görüntü sinyali alınamadı.'
         );
       });
     });
 
     await waitForSubscription(ch);
+
+    setStatus('Eşleşme adayı bulundu, karşı taraf doğrulanıyor…');
 
     for (
       let i = 0;
@@ -402,7 +361,9 @@ export default function App() {
         to: peerId,
       });
 
-      await new Promise(resolve => window.setTimeout(resolve, 500));
+      await new Promise(resolve =>
+        window.setTimeout(resolve, 500)
+      );
     }
 
     if (activeRef.current && !peerReady.current) {
@@ -410,15 +371,14 @@ export default function App() {
     }
   }
 
-  // Mevcut eşleşmeyi temizle
   async function discardCurrentMatch() {
     peer.current?.close();
     peer.current = null;
-    peerPromise.current = null;
 
     if (channel.current && supabase) {
       const oldChannel = channel.current;
       channel.current = null;
+
       await supabase.removeChannel(oldChannel);
     }
 
@@ -434,28 +394,22 @@ export default function App() {
     setConnected(false);
 
     if (supabase && myId.current) {
-      const { error: leaveError } = await supabase.rpc(
-        'leave_match_queue',
-        {
-          p_user_id: myId.current,
-        }
-      );
-
-      if (leaveError) {
-        console.error('Eşleşme kuyruğundan çıkış hatası:', leaveError);
-      }
+      await supabase.rpc('leave_match_queue', {
+        p_user_id: myId.current,
+      });
     }
   }
 
-  // Supabase üzerinden eşleşme ara
   async function findMatch() {
     if (!supabase) {
-      throw new Error('Supabase ayarları eksik.');
+      throw new Error(
+        'Vercel ortam değişkenleri eksik: VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY.'
+      );
     }
 
-    while (activeRef.current) {
-      console.log('Supabase eşleşme aranıyor...');
+    setStatus('Sana uygun biri aranıyor…');
 
+    while (activeRef.current) {
       const { data, error: matchError } = await supabase.rpc(
         'find_or_create_match',
         {
@@ -464,16 +418,10 @@ export default function App() {
       );
 
       if (matchError) {
-        console.error('Eşleştirme RPC hatası:', matchError);
-
-        throw new Error(
-          `Eşleştirme hatası: ${matchError.message}`
-        );
+        throw new Error(`Eşleştirme hatası: ${matchError.message}`);
       }
 
-      console.log('Eşleştirme sonucu:', data);
-
-      const match = Array.isArray(data) ? data[0] : data;
+      const match = Array.isArray(data) ? data[0] : null;
 
       if (match?.match_id && match?.peer_id) {
         try {
@@ -482,80 +430,79 @@ export default function App() {
         } catch (err) {
           if (!activeRef.current) return;
 
-          const message = err instanceof Error ? err.message : '';
+          const message =
+            err instanceof Error ? err.message : '';
 
-          if (!message.includes('Karşı taraf yanıt vermedi')) {
+          if (!message.includes('karşı taraf yanıt vermedi')) {
             throw err;
           }
 
+          setStatus(
+            'Yanıt vermeyen eski eşleşme temizleniyor, yeniden aranıyor…'
+          );
+
           await discardCurrentMatch();
 
-          await new Promise(resolve => window.setTimeout(resolve, 1000));
+          await new Promise(resolve =>
+            window.setTimeout(resolve, 1000)
+          );
         }
       } else {
-        await new Promise(resolve => window.setTimeout(resolve, 1500));
+        await new Promise(resolve =>
+          window.setTimeout(resolve, 2000)
+        );
       }
     }
   }
 
-  // Kamerayı aç ve eşleşmeye başla
   async function start() {
     setError('');
 
     if (!supabase) {
-      setError('Supabase ayarları eksik. Vercel değişkenlerini kontrol et.');
+      setError(
+        'Supabase ayarları eksik. Vercel’de VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY tanımlanmalı.'
+      );
       return;
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      setError('Kamera için HTTPS ve güncel tarayıcı gerekli.');
+      setError(
+        'Kamera için HTTPS ve güncel bir tarayıcı gerekli.'
+      );
       return;
     }
 
     try {
-      let media: MediaStream;
+      setStatus('Kamera açılıyor…');
 
-      try {
-        media = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: true,
-        });
-      } catch {
-        try {
-          media = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false,
-          });
-        } catch {
-          media = await navigator.mediaDevices.getUserMedia({
-            video: false,
-            audio: true,
-          });
-        }
-      }
+      const media = await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: true,
+      });
 
       stream.current = media;
 
       if (localVideo.current) {
         localVideo.current.srcObject = media;
-        void localVideo.current.play().catch(() => undefined);
       }
-
-      setCameraOn(media.getVideoTracks().length > 0);
-      setMicOn(media.getAudioTracks().length > 0);
 
       myId.current = crypto.randomUUID();
 
       activeRef.current = true;
       setActive(true);
+      setCameraOn(true);
+      setMicOn(true);
 
       await findMatch();
-    } catch (err) {
-      console.error('Başlatma hatası:', err);
 
-      setError(
-        err instanceof Error ? err.message : 'Kamera veya bağlantı hatası.'
-      );
+    } catch (e) {
+      const message =
+        e instanceof Error
+          ? e.message
+          : 'Kamera veya bağlantı hatası oluştu.';
+
+      setError(message);
+      setStatus('Bağlantı başlatılamadı');
 
       activeRef.current = false;
 
@@ -572,7 +519,6 @@ export default function App() {
     }
   }
 
-  // Sohbeti durdur
   function stop() {
     activeRef.current = false;
 
@@ -591,7 +537,6 @@ export default function App() {
 
     peer.current?.close();
     peer.current = null;
-    peerPromise.current = null;
 
     if (channel.current && supabase) {
       void supabase.removeChannel(channel.current);
@@ -617,15 +562,15 @@ export default function App() {
 
     setConnected(false);
     setActive(false);
-    setCameraOn(true);
-    setMicOn(true);
+    setStatus('Sohbet durduruldu');
   }
 
-  // Sonraki kişiye geç
   async function next() {
     stop();
 
-    await new Promise(resolve => window.setTimeout(resolve, 700));
+    await new Promise(resolve =>
+      window.setTimeout(resolve, 300)
+    );
 
     await start();
   }
@@ -669,15 +614,15 @@ export default function App() {
             playsInline
           />
 
-          {!connected && active && (
-            <div className="spinner-wrap">
-              <div className="spinner"></div>
+          <div className="videoLabel">Karşındaki</div>
+
+          {!connected && (
+            <div className="placeholder">
+              <div className="avatar">?</div>
+              <b>Henüz eşleşme yok</b>
+              <span>Yeni biri bekleniyor</span>
             </div>
           )}
-
-          <div className="videoLabel">
-            Karşındaki
-          </div>
         </div>
 
         <div className="videoCard">
@@ -688,18 +633,46 @@ export default function App() {
             playsInline
           />
 
-          <div className="videoLabel">
-            Sen
-          </div>
+          {!active && (
+            <div className="placeholder">
+              <div className="avatar">
+                <Video size={24} />
+              </div>
+              <b>Kameran burada görünecek</b>
+              <span>Kamera izni verdiğinde</span>
+            </div>
+          )}
+
+          <div className="videoLabel">Sen</div>
         </div>
       </section>
 
       <section className="controls">
+        <div className="preferences">
+          <span>Kimlerle tanışmak istersin?</span>
+
+          <div className="pills">
+            {(['everyone', 'female', 'male'] as Preference[]).map(p => (
+              <button
+                key={p}
+                className={preference === p ? 'selected' : ''}
+                onClick={() => setPreference(p)}
+              >
+                {p === 'everyone'
+                  ? 'Herkes'
+                  : p === 'female'
+                    ? 'Kadın'
+                    : 'Erkek'}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="actions">
           <button
             className="round"
             onClick={toggleMic}
-            disabled={!active || !stream.current?.getAudioTracks().length}
+            disabled={!active}
             aria-label="Mikrofon"
           >
             {micOn ? <Mic /> : <MicOff />}
@@ -708,33 +681,24 @@ export default function App() {
           <button
             className="round"
             onClick={toggleCamera}
-            disabled={!active || !stream.current?.getVideoTracks().length}
+            disabled={!active}
             aria-label="Kamera"
           >
             {cameraOn ? <Video /> : <VideoOff />}
           </button>
 
           {!active ? (
-            <button
-              className="start"
-              onClick={start}
-            >
+            <button className="start" onClick={start}>
               Sohbete başla
             </button>
           ) : (
             <>
-              <button
-                className="next"
-                onClick={next}
-              >
+              <button className="next" onClick={next}>
                 <SkipForward size={18} />
                 Sonraki
               </button>
 
-              <button
-                className="stop"
-                onClick={stop}
-              >
+              <button className="stop" onClick={stop}>
                 <PhoneOff size={18} />
                 Durdur
               </button>
@@ -742,11 +706,17 @@ export default function App() {
           )}
         </div>
 
+        <p className="status">{status}</p>
+
         {error && (
-          <p className="error">
-            {error}
-          </p>
+          <p className="error">{error}</p>
         )}
+
+        <p className="notice">
+          İnternet üzerinden görüntülü bağlantı için Supabase
+          eşleştirme ve WebRTC sinyalleşmesi kullanılır.
+          Bazı mobil ağlarda TURN sunucusu gerekebilir.
+        </p>
       </section>
 
       <footer>
@@ -755,9 +725,7 @@ export default function App() {
           Kişisel bilgilerini paylaşma.
         </span>
 
-        <span>
-          Saygılı sohbet et.
-        </span>
+        <span>Saygılı sohbet et.</span>
       </footer>
     </main>
   );
